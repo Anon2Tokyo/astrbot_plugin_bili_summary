@@ -1,0 +1,62 @@
+{
+  "gemini_api_key": {
+    "description": "Gemini API Key",
+    "type": "string",
+    "default": "",
+    "hint": "必填。在 Google AI Studio 获取的 Gemini API Key，用于原生多模态音频 + 关键帧理解"
+  },
+  "gemini_model": {
+    "description": "Gemini 多模态模型名称",
+    "type": "string",
+    "default": "gemini-2.5-flash",
+    "hint": "推荐使用 gemini-2.5-flash 等支持原生音频与图片输入的 Gemini 模型"
+  },
+  "gemini_base_url": {
+    "description": "Gemini API 反代地址（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "留空使用官方地址；若使用中转/反代可填写例如 https://your-proxy.example.com"
+  },
+  "gemini_proxy": {
+    "description": "访问 Gemini 的 HTTP/SOCKS 代理（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "例如 http://127.0.0.1:7890，国内网络环境建议配置"
+  },
+  "sessdata": {
+    "description": "B 站 SESSDATA Cookie（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "留空也可解析大部分公开视频；填写浏览器中的 B 站 SESSDATA 可提升稳定性并降低风控概率"
+  },
+  "bili_proxy": {
+    "description": "访问 B 站的代理（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "通常留空直连即可；海外服务器访问 B 站受限时可填国内代理"
+  },
+  "max_duration_minutes": {
+    "description": "允许解析的最大视频时长（分钟）",
+    "type": "int",
+    "default": 30,
+    "hint": "防止超长录播或课程消耗过多 Token；设为 0 表示不限制"
+  },
+  "keyframe_count": {
+    "description": "雪碧图关键帧抽样数量",
+    "type": "int",
+    "default": 12,
+    "hint": "从 B 站雪碧图中按时间均匀裁剪的关键帧数量，建议 8~16 张"
+  },
+  "cache_ttl_hours": {
+    "description": "同视频本地缓存时长（小时）",
+    "type": "int",
+    "default": 24,
+    "hint": "同一 BV 号在缓存有效期内再次请求直接秒回，避免重复消耗 API 额度；设为 0 关闭缓存"
+  },
+  "render_image_card": {
+    "description": "启用图片卡片输出",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后使用 AstrBot 内置 html_render 渲染精美图片卡片，渲染异常时自动降级为纯文本"
+  }
+}

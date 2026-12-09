@@ -1,0 +1,12 @@
+name: astrbot_plugin_bili_summary
+display_name: B站视频多模态总结
+desc: 通过拉取 B 站低码率纯音频与雪碧图关键帧，调用 Gemini 多模态大模型生成带省流摘要、分段时间轴与恰饭提醒的高颜值图片卡片。
+version: v1.0.0
+author: soyorin
+astrbot_version: ">=4.0.0"
+repo: https://github.com/Anon2Tokyo/astrbot_plugin_bili_summary
+support_platforms:
+  - aiocqhttp
+  - qq
+  - telegram
+  - wechat

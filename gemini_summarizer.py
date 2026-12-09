@@ -1,0 +1,208 @@
+"""Gemini multimodal video summarizer using audio + sprite-sheet keyframes."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+from typing import Any
+
+from google import genai
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from bilibili_client import BiliMediaBundle
+
+
+class TimelineItem(BaseModel):
+    """A single section entry in the video timeline summary."""
+
+    timestamp: str = Field(description="该段落起始时间，格式如 00:45 或 04:12")
+    title: str = Field(description="该段落的精炼小标题，4~12 个汉字")
+    detail: str = Field(description="该段落核心内容的简明概括，20~60 字")
+
+
+class VideoSummary(BaseModel):
+    """Structured JSON output schema returned by Gemini."""
+
+    one_sentence_summary: str = Field(
+        description="一句话省流总结，直击视频核心结论或最大看点，30~70 字"
+    )
+    category: str = Field(
+        description="视频内容类型标签，例如：硬核科普、数码评测、实战教程、资讯解读、生活杂谈、整活娱乐"
+    )
+    highlights: list[str] = Field(
+        description="3~5 条最值得关注的干货要点、核心观点或结论，每条 15~45 字"
+    )
+    timeline: list[TimelineItem] = Field(
+        description="按时间顺序排列的 3~6 个核心分段时间轴"
+    )
+    has_sponsor: bool = Field(
+        description="视频中是否包含明显的恰饭、软广、硬广或带货推广段落"
+    )
+    sponsor_note: str = Field(
+        description="若存在推广/恰饭，指出出现时间段及推广产品；若无明显推广，则写“未发现明显推广/恰饭内容，可安心观看。”"
+    )
+    worth_watching_score: int = Field(
+        ge=1,
+        le=10,
+        description="1~10 分的综合推荐观看指数（信息密度、实用性或娱乐性）",
+    )
+    worth_watching_reason: str = Field(
+        description="一句话说明推荐观看或可跳过/省流的理由，15~40 字"
+    )
+    tags: list[str] = Field(
+        description="3~5 个简洁的内容关键词标签（不带 # 号）"
+    )
+
+
+SYSTEM_PROMPT = """你是一名专业、客观、毒舌但不失温度的 B 站视频内容总结助手。
+你会同时收到一条 B 站视频的：
+1. 基础元数据（标题、UP主、简介、时长）
+2. 完整纯音频轨（包含 UP 主的全部口播与声音信息）
+3. 按时间顺序排列的画面关键帧截图（每张图前都标有精确时间戳）
+
+请综合“听到的口播内容”和“看到的画面信息（如 PPT、字幕、参数表、实物展示、画面切换）”，输出高度凝练、准确、接地气的中文结构化总结：
+- 忠实于视频实际内容，严禁编造未提及的事实或参数；
+- 准确识别并纠正专有名词（可结合标题、简介与画面文字）；
+- 若视频中插入了恰饭/商单/口播推广，务必在 has_sponsor 与 sponsor_note 中如实标注时间段与产品；
+- 语言简洁利落，适合群聊快速阅读（省流党友好）。"""
+
+
+INLINE_AUDIO_LIMIT_BYTES = 15 * 1024 * 1024
+
+
+class GeminiSummarizer:
+    """Multimodal video summarizer backed by the Google GenAI Python SDK."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        base_url: str = "",
+        proxy: str = "",
+        timeout: float = 120.0,
+    ) -> None:
+        self.api_key = api_key.strip()
+        self.model = model.strip() or "gemini-2.5-flash"
+        self.base_url = base_url.strip()
+        self.proxy = proxy.strip()
+        self.timeout = timeout
+
+    def _build_client(self) -> genai.Client:
+        if not self.api_key:
+            raise ValueError("尚未配置 Gemini API Key (gemini_api_key)。")
+
+        http_options_kwargs: dict[str, Any] = {
+            "timeout": int(self.timeout * 1000),
+        }
+        if self.base_url:
+            http_options_kwargs["base_url"] = self.base_url
+        if self.proxy:
+            http_options_kwargs["client_args"] = {"proxy": self.proxy}
+            http_options_kwargs["async_client_args"] = {"proxy": self.proxy}
+
+        return genai.Client(
+            api_key=self.api_key,
+            http_options=types.HttpOptions(**http_options_kwargs),
+        )
+
+    def _build_metadata_prompt(self, bundle: BiliMediaBundle) -> str:
+        info = bundle.info
+        lines = [
+            "【视频基础元数据】",
+            f"- 标题：{info.title}",
+        ]
+        if info.total_pages > 1 and info.part_title:
+            lines.append(f"- 当前分P：P{info.page}/{info.total_pages} {info.part_title}")
+        lines.extend(
+            [
+                f"- UP主：{info.owner_name}",
+                f"- 时长：{info.duration_str}（{info.duration_sec} 秒）",
+                f"- BV号：{info.bvid}",
+            ]
+        )
+        if info.desc:
+            desc_short = info.desc[:500] + ("..." if len(info.desc) > 500 else "")
+            lines.append(f"- 简介：{desc_short}")
+
+        if bundle.keyframes:
+            lines.append(
+                f"\n接下来将依次附上完整音频轨，以及 {len(bundle.keyframes)} 张按时间顺序排列的画面关键帧。"
+            )
+        else:
+            lines.append(
+                "\n（注：该视频暂未生成雪碧图关键帧，请直接基于完整音频轨与元数据完成总结。）"
+            )
+        lines.append("请严格按照 JSON Schema 输出结构化视频总结。")
+        return "\n".join(lines)
+
+    def _summarize_sync(self, bundle: BiliMediaBundle) -> VideoSummary:
+        client = self._build_client()
+        uploaded_file: Any = None
+        tmp_path: str | None = None
+
+        try:
+            contents: list[Any] = [self._build_metadata_prompt(bundle)]
+
+            if len(bundle.audio_bytes) <= INLINE_AUDIO_LIMIT_BYTES:
+                contents.append(
+                    types.Part.from_bytes(
+                        data=bundle.audio_bytes,
+                        mime_type=bundle.audio_mime_type,
+                    )
+                )
+            else:
+                fd, tmp_path = tempfile.mkstemp(suffix=".m4a", prefix="bili_audio_")
+                with os.fdopen(fd, "wb") as f:
+                    f.write(bundle.audio_bytes)
+                uploaded_file = client.files.upload(
+                    file=tmp_path,
+                    config={"mime_type": bundle.audio_mime_type},
+                )
+                contents.append(uploaded_file)
+
+            for frame in bundle.keyframes:
+                contents.append(f"[画面关键帧 {frame.timestamp_str}]")
+                contents.append(
+                    types.Part.from_bytes(
+                        data=frame.jpeg_bytes,
+                        mime_type="image/jpeg",
+                    )
+                )
+
+            response = client.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    response_mime_type="application/json",
+                    response_schema=VideoSummary,
+                    temperature=0.3,
+                ),
+            )
+
+            if getattr(response, "parsed", None) is not None and isinstance(
+                response.parsed, VideoSummary
+            ):
+                return response.parsed
+
+            raw_text = (response.text or "").strip()
+            if not raw_text:
+                raise RuntimeError("Gemini 返回了空响应，未能生成视频总结。")
+            return VideoSummary.model_validate_json(raw_text)
+        finally:
+            if uploaded_file is not None:
+                try:
+                    client.files.delete(name=uploaded_file.name)
+                except Exception:
+                    pass
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    async def summarize(self, bundle: BiliMediaBundle) -> VideoSummary:
+        """Run multimodal summarization without blocking the asyncio event loop."""
+        return await asyncio.to_thread(self._summarize_sync, bundle)
