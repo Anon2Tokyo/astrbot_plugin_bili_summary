@@ -380,6 +380,22 @@ class BilibiliClient:
             candidate_urls.extend(backup_urls)
             candidate_urls = [u for u in candidate_urls if u]
 
+            # Overseas servers often get 403/567 from Akamai/mirrorcosov CDNs;
+            # append domestic bilivideo mirror hosts as automatic fallbacks.
+            if candidate_urls:
+                parsed_primary = urllib.parse.urlparse(candidate_urls[0])
+                fallback_hosts = (
+                    "upos-sz-mirrorcos.bilivideo.com",
+                    "upos-sz-mirrorali.bilivideo.com",
+                    "upos-sz-mirrorhw.bilivideo.com",
+                )
+                existing_hosts = {urllib.parse.urlparse(u).netloc for u in candidate_urls}
+                for host in fallback_hosts:
+                    if host not in existing_hosts:
+                        candidate_urls.append(
+                            urllib.parse.urlunparse(parsed_primary._replace(netloc=host))
+                        )
+
             last_err: Exception | None = None
             for url in candidate_urls:
                 try:
