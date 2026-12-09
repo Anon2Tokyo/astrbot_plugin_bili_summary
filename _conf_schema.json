@@ -21,7 +21,7 @@
     "description": "Vertex AI GCP 项目 ID（可选）",
     "type": "string",
     "default": "",
-    "hint": "开启 use_vertexai 时填写你的 Google Cloud Project ID（例如 free-513908）"
+    "hint": "开启 use_vertexai 时填写你的 Google Cloud Project ID（例如 your-gcp-project-id）"
   },
   "vertex_location": {
     "description": "Vertex AI 区域",

@@ -197,16 +197,34 @@ class GeminiSummarizer:
                     )
                 )
 
-            response = client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    response_mime_type="application/json",
-                    response_schema=VideoSummary,
-                    temperature=0.3,
-                ),
-            )
+            config_kwargs: dict[str, Any] = {
+                "system_instruction": SYSTEM_PROMPT,
+                "response_mime_type": "application/json",
+                "response_schema": VideoSummary,
+                "temperature": 0.3,
+                "media_resolution": types.MediaResolution.MEDIA_RESOLUTION_LOW,
+                "thinking_config": types.ThinkingConfig(thinking_level="low"),
+            }
+
+            try:
+                response = client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**config_kwargs),
+                )
+            except Exception as exc:
+                # Gracefully fall back if a custom/older model rejects thinking_level or media_resolution
+                err_msg = str(exc).lower()
+                if "thinking" in err_msg or "media_resolution" in err_msg:
+                    config_kwargs.pop("thinking_config", None)
+                    config_kwargs.pop("media_resolution", None)
+                    response = client.models.generate_content(
+                        model=self.model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(**config_kwargs),
+                    )
+                else:
+                    raise
 
             if getattr(response, "parsed", None) is not None and isinstance(
                 response.parsed, VideoSummary
