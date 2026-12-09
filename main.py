@@ -77,9 +77,12 @@ class BiliSummaryPlugin(Star):
     def _get_summarizer(self) -> GeminiSummarizer:
         return GeminiSummarizer(
             api_key=str(self.config.get("gemini_api_key", "")),
-            model=str(self.config.get("gemini_model", "gemini-2.5-flash")),
+            model=str(self.config.get("gemini_model", "gemini-3.8-flash")),
             base_url=str(self.config.get("gemini_base_url", "")),
             proxy=str(self.config.get("gemini_proxy", "")),
+            use_vertexai=bool(self.config.get("use_vertexai", False)),
+            vertex_project=str(self.config.get("vertex_project", "")),
+            vertex_location=str(self.config.get("vertex_location", "global")),
         )
 
     def _collect_candidate_text(self, event: AstrMessageEvent, raw_args: str) -> str:
@@ -123,10 +126,17 @@ class BiliSummaryPlugin(Star):
             )
             return
 
+        use_vertexai = bool(self.config.get("use_vertexai", False))
         api_key = str(self.config.get("gemini_api_key", "")).strip()
-        if not api_key:
+        vertex_project = str(self.config.get("vertex_project", "")).strip()
+        if not use_vertexai and not api_key:
             yield event.plain_result(
-                "尚未配置 Gemini API Key，请先在 AstrBot 管理面板的插件配置中填写 gemini_api_key。"
+                "尚未配置 Gemini API Key，请先在 AstrBot 管理面板的插件配置中填写 gemini_api_key（或开启 use_vertexai 并配置 vertex_project）。"
+            )
+            return
+        if use_vertexai and not vertex_project and not api_key:
+            yield event.plain_result(
+                "已开启 Vertex AI 模式，请填写 vertex_project（配合本机 GCP ADC 凭据）或 gemini_api_key。"
             )
             return
 

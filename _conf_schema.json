@@ -3,13 +3,31 @@
     "description": "Gemini API Key",
     "type": "string",
     "default": "",
-    "hint": "必填。在 Google AI Studio 获取的 Gemini API Key，用于原生多模态音频 + 关键帧理解"
+    "hint": "使用 AI Studio API 时必填；若开启 use_vertexai 并使用本机 GCP ADC 凭据可留空"
   },
   "gemini_model": {
     "description": "Gemini 多模态模型名称",
     "type": "string",
-    "default": "gemini-2.5-flash",
-    "hint": "推荐使用 gemini-2.5-flash 等支持原生音频与图片输入的 Gemini 模型"
+    "default": "gemini-3.8-flash",
+    "hint": "推荐使用 gemini-3.8-flash 等支持原生音频与图片输入的 Gemini 模型"
+  },
+  "use_vertexai": {
+    "description": "启用 Vertex AI 模式",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后通过 Google Cloud Vertex AI 调用（可使用 GCP 赠金与本机 ADC 凭据）"
+  },
+  "vertex_project": {
+    "description": "Vertex AI GCP 项目 ID（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "开启 use_vertexai 时填写你的 Google Cloud Project ID（例如 free-513908）"
+  },
+  "vertex_location": {
+    "description": "Vertex AI 区域",
+    "type": "string",
+    "default": "global",
+    "hint": "Vertex AI 端点区域，默认 global（也可填 us-central1 等）"
   },
   "gemini_base_url": {
     "description": "Gemini API 反代地址（可选）",

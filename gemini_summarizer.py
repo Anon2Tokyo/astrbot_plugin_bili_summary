@@ -73,26 +73,29 @@ INLINE_AUDIO_LIMIT_BYTES = 15 * 1024 * 1024
 
 
 class GeminiSummarizer:
-    """Multimodal video summarizer backed by the Google GenAI Python SDK."""
+    """Multimodal video summarizer backed by the Google GenAI Python SDK (API Key or Vertex AI)."""
 
     def __init__(
         self,
-        api_key: str,
-        model: str = "gemini-2.5-flash",
+        api_key: str = "",
+        model: str = "gemini-3.8-flash",
         base_url: str = "",
         proxy: str = "",
+        use_vertexai: bool = False,
+        vertex_project: str = "",
+        vertex_location: str = "global",
         timeout: float = 120.0,
     ) -> None:
         self.api_key = api_key.strip()
-        self.model = model.strip() or "gemini-2.5-flash"
+        self.model = model.strip() or "gemini-3.8-flash"
         self.base_url = base_url.strip()
         self.proxy = proxy.strip()
+        self.use_vertexai = use_vertexai
+        self.vertex_project = vertex_project.strip()
+        self.vertex_location = vertex_location.strip() or "global"
         self.timeout = timeout
 
     def _build_client(self) -> genai.Client:
-        if not self.api_key:
-            raise ValueError("尚未配置 Gemini API Key (gemini_api_key)。")
-
         http_options_kwargs: dict[str, Any] = {
             "timeout": int(self.timeout * 1000),
         }
@@ -102,9 +105,32 @@ class GeminiSummarizer:
             http_options_kwargs["client_args"] = {"proxy": self.proxy}
             http_options_kwargs["async_client_args"] = {"proxy": self.proxy}
 
+        http_options = types.HttpOptions(**http_options_kwargs)
+
+        if self.use_vertexai:
+            if self.vertex_project:
+                return genai.Client(
+                    vertexai=True,
+                    project=self.vertex_project,
+                    location=self.vertex_location,
+                    http_options=http_options,
+                )
+            if self.api_key:
+                return genai.Client(
+                    vertexai=True,
+                    api_key=self.api_key,
+                    http_options=http_options,
+                )
+            raise ValueError(
+                "已开启 Vertex AI 模式，请填写 vertex_project（使用本地 ADC 凭据）或 gemini_api_key。"
+            )
+
+        if not self.api_key:
+            raise ValueError("尚未配置 Gemini API Key (gemini_api_key)。")
+
         return genai.Client(
             api_key=self.api_key,
-            http_options=types.HttpOptions(**http_options_kwargs),
+            http_options=http_options,
         )
 
     def _build_metadata_prompt(self, bundle: BiliMediaBundle) -> str:
@@ -145,7 +171,7 @@ class GeminiSummarizer:
         try:
             contents: list[Any] = [self._build_metadata_prompt(bundle)]
 
-            if len(bundle.audio_bytes) <= INLINE_AUDIO_LIMIT_BYTES:
+            if self.use_vertexai or len(bundle.audio_bytes) <= INLINE_AUDIO_LIMIT_BYTES:
                 contents.append(
                     types.Part.from_bytes(
                         data=bundle.audio_bytes,

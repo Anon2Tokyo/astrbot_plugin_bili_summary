@@ -38,8 +38,11 @@
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `gemini_api_key` | string | `""` | **必填**，Google AI Studio 获取的 Gemini API Key |
-| `gemini_model` | string | `gemini-2.5-flash` | 支持原生音频与图片输入的 Gemini 模型名 |
+| `gemini_api_key` | string | `""` | 使用 AI Studio 时必填；开启 Vertex AI + ADC 时可留空 |
+| `gemini_model` | string | `gemini-3.8-flash` | 支持原生音频与图片输入的 Gemini 模型名 |
+| `use_vertexai` | bool | `false` | 开启后通过 Google Cloud Vertex AI 调用（支持 GCP 赠金） |
+| `vertex_project` | string | `""` | 开启 Vertex AI 时的 GCP Project ID |
+| `vertex_location` | string | `global` | Vertex AI 区域，默认 `global` |
 | `gemini_base_url` | string | `""` | 可选，Gemini API 自定义反代地址 |
 | `gemini_proxy` | string | `""` | 可选，访问 Gemini 的代理（如 `http://127.0.0.1:7890`） |
 | `sessdata` | string | `""` | 可选，B 站 `SESSDATA` Cookie，填后更稳不易风控 |
