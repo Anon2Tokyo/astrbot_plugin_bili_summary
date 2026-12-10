@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import io
 import re
@@ -92,7 +91,6 @@ class BiliMediaBundle:
     audio_bytes: bytes
     audio_mime_type: str = "audio/mp4"
     keyframes: list[KeyframeSample] = field(default_factory=list)
-    cover_data_uri: str = ""
 
 
 def format_seconds(seconds: int) -> str:
@@ -442,11 +440,12 @@ class BilibiliClient:
                 ]
 
         last_err: Exception | None = None
+        stream_timeout = httpx.Timeout(connect=5.0, read=15.0, write=10.0, pool=5.0)
         for url in candidate_urls:
             try:
                 chunks: list[bytes] = []
                 total = 0
-                async with client.stream("GET", url, timeout=60.0) as stream_resp:
+                async with client.stream("GET", url, timeout=stream_timeout) as stream_resp:
                     stream_resp.raise_for_status()
                     async for chunk in stream_resp.aiter_bytes(chunk_size=65536):
                         total += len(chunk)
@@ -468,27 +467,6 @@ class BilibiliClient:
                 last_err = exc
 
         raise RuntimeError(f"下载 B 站音频流失败：{last_err}")
-
-    async def fetch_cover_data_uri(self, cover_url: str) -> str:
-        """Pre-fetch a compact thumbnail of the video cover as a base64 data URI."""
-        if not cover_url:
-            return ""
-        thumb_url = (
-            f"{cover_url}@480w_300h_1c.jpg"
-            if "@" not in cover_url and "hdslb.com" in cover_url
-            else cover_url
-        )
-        try:
-            client = self._get_client()
-            resp = await client.get(thumb_url, timeout=10.0)
-            resp.raise_for_status()
-            if not resp.content:
-                return ""
-            ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-            encoded = base64.b64encode(resp.content).decode("ascii")
-            return f"data:{ctype};base64,{encoded}"
-        except Exception:
-            return ""
 
     async def fetch_sprite_keyframes(
         self,
@@ -574,7 +552,7 @@ class BilibiliClient:
         keyframe_count: int = 12,
         max_audio_bytes: int = 45 * 1024 * 1024,
     ) -> BiliMediaBundle:
-        """Fetch audio, videoshot keyframes, and cover thumbnail concurrently."""
+        """Fetch audio and videoshot keyframes concurrently."""
         effective_keyframes = compute_dynamic_keyframe_count(
             info.duration_sec, keyframe_count
         )
@@ -585,22 +563,16 @@ class BilibiliClient:
         frames_task = asyncio.create_task(
             self.fetch_sprite_keyframes(info, keyframe_count=effective_keyframes)
         )
-        cover_task = asyncio.create_task(self.fetch_cover_data_uri(info.cover_url))
 
         audio_bytes, audio_mime = await audio_task
         try:
             keyframes = await frames_task
         except Exception:
             keyframes = []
-        try:
-            cover_data_uri = await cover_task
-        except Exception:
-            cover_data_uri = ""
 
         return BiliMediaBundle(
             info=info,
             audio_bytes=audio_bytes,
             audio_mime_type=audio_mime,
             keyframes=keyframes,
-            cover_data_uri=cover_data_uri,
         )

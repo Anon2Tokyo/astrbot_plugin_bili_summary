@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import time
@@ -217,8 +218,9 @@ class BiliSummaryPlugin(Star):
 
         video_info_dict = asdict(info)
         video_info_dict["duration_str"] = info.duration_str
-        if bundle.cover_data_uri:
-            video_info_dict["cover_url"] = bundle.cover_data_uri
+        cover_url = video_info_dict.get("cover_url", "")
+        if cover_url and "@" not in cover_url and "hdslb.com" in cover_url:
+            video_info_dict["cover_url"] = f"{cover_url}@480w_300h_1c.jpg"
         summary_dict = summary_output.summary.model_dump()
 
         if ttl_hours > 0:
@@ -253,16 +255,19 @@ class BiliSummaryPlugin(Star):
         """Render and yield the image card, falling back cleanly to plain text on error."""
         if render_card:
             try:
-                img_path = await self.html_render(
-                    SUMMARY_CARD_TEMPLATE,
-                    card_data,
-                    return_url=False,
-                    options={"full_page": True, "type": "png"},
-                    umo=event.unified_msg_origin,
+                img_path = await asyncio.wait_for(
+                    self.html_render(
+                        SUMMARY_CARD_TEMPLATE,
+                        card_data,
+                        return_url=False,
+                        options={"full_page": True, "type": "png"},
+                        umo=event.unified_msg_origin,
+                    ),
+                    timeout=25.0,
                 )
                 yield event.image_result(img_path)
                 return
             except Exception as exc:
-                logger.warning(f"[BiliSummary] 图片卡片渲染失败，已自动降级为纯文本: {exc}")
+                logger.warning(f"[BiliSummary] 图片卡片渲染失败或超时，已自动降级为纯文本: {exc}")
 
         yield event.plain_result(format_plain_text_summary(card_data))
