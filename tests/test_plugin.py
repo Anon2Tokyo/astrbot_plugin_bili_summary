@@ -16,6 +16,7 @@ if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 
 from bilibili_client import (  # noqa: E402
+    compute_dynamic_keyframe_count,
     compute_mixin_key,
     crop_sprite_frame,
     extract_bili_target,
@@ -87,6 +88,14 @@ class TestBilibiliClientHelpers(unittest.TestCase):
     def test_format_seconds(self) -> None:
         self.assertEqual(format_seconds(65), "01:05")
         self.assertEqual(format_seconds(3661), "01:01:01")
+
+    def test_compute_dynamic_keyframe_count(self) -> None:
+        self.assertEqual(compute_dynamic_keyframe_count(30, 12), 4)
+        self.assertEqual(compute_dynamic_keyframe_count(240, 12), 6)
+        self.assertEqual(compute_dynamic_keyframe_count(600, 12), 10)
+        self.assertEqual(compute_dynamic_keyframe_count(1500, 12), 12)
+        self.assertEqual(compute_dynamic_keyframe_count(600, 5), 5)
+        self.assertEqual(compute_dynamic_keyframe_count(600, 0), 0)
 
 
 class TestCacheAndCardRenderer(unittest.TestCase):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import io
 import re
@@ -90,6 +92,7 @@ class BiliMediaBundle:
     audio_bytes: bytes
     audio_mime_type: str = "audio/mp4"
     keyframes: list[KeyframeSample] = field(default_factory=list)
+    cover_data_uri: str = ""
 
 
 def format_seconds(seconds: int) -> str:
@@ -155,6 +158,21 @@ def sign_wbi_params(
     return signed
 
 
+def compute_dynamic_keyframe_count(duration_sec: int, max_keyframes: int) -> int:
+    """Choose an efficient keyframe count scaled by video duration, capped by max_keyframes."""
+    if max_keyframes <= 0:
+        return 0
+    if duration_sec <= 90:
+        target = 4
+    elif duration_sec <= 300:
+        target = 6
+    elif duration_sec <= 900:
+        target = 10
+    else:
+        target = max_keyframes
+    return min(max_keyframes, target)
+
+
 def select_sample_indices(total_frames: int, target_count: int) -> list[int]:
     """Select evenly distributed frame indices across the timeline."""
     if total_frames <= 0 or target_count <= 0:
@@ -215,6 +233,8 @@ class BilibiliClient:
         self.timeout = timeout
         self._wbi_keys: tuple[str, str] | None = None
         self._wbi_fetched_at: float = 0.0
+        self._preferred_audio_host: str = ""
+        self._shared_client: httpx.AsyncClient | None = None
 
     def _build_headers(self) -> dict[str, str]:
         headers = {
@@ -226,13 +246,23 @@ class BilibiliClient:
             headers["Cookie"] = f"SESSDATA={self.sessdata}"
         return headers
 
-    def _create_client(self, timeout: float | None = None) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
-            headers=self._build_headers(),
-            proxy=self.proxy,
-            timeout=timeout or self.timeout,
-            follow_redirects=True,
-        )
+    def _get_client(self) -> httpx.AsyncClient:
+        """Return a warm, reusable AsyncClient with connection pooling."""
+        if self._shared_client is None or self._shared_client.is_closed:
+            self._shared_client = httpx.AsyncClient(
+                headers=self._build_headers(),
+                proxy=self.proxy,
+                timeout=httpx.Timeout(self.timeout, connect=10.0),
+                follow_redirects=True,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+        return self._shared_client
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP connection pool."""
+        if self._shared_client is not None and not self._shared_client.is_closed:
+            await self._shared_client.aclose()
+            self._shared_client = None
 
     async def resolve_target(self, text: str) -> BiliTarget:
         """Parse text and resolve short URLs (b23.tv) to a concrete BV/AV target."""
@@ -241,9 +271,9 @@ class BilibiliClient:
             raise ValueError("未在消息中识别到有效的 B 站链接或 BV 号。")
 
         if target.short_url and not target.bvid and target.aid is None:
-            async with self._create_client(timeout=15.0) as client:
-                resp = await client.get(target.short_url)
-                final_url = str(resp.url)
+            client = self._get_client()
+            resp = await client.get(target.short_url, timeout=15.0)
+            final_url = str(resp.url)
             resolved = extract_bili_target(final_url)
             if not resolved or (not resolved.bvid and resolved.aid is None):
                 raise ValueError(f"短链解析失败，未找到视频 BV 号：{final_url}")
@@ -258,7 +288,7 @@ class BilibiliClient:
         if self._wbi_keys and (now - self._wbi_fetched_at < 3600):
             return self._wbi_keys
 
-        resp = await client.get("https://api.bilibili.com/x/web-interface/nav")
+        resp = await client.get("https://api.bilibili.com/x/web-interface/nav", timeout=15.0)
         resp.raise_for_status()
         payload = resp.json()
         wbi_img = payload.get("data", {}).get("wbi_img", {})
@@ -283,12 +313,14 @@ class BilibiliClient:
         else:
             raise ValueError("缺少 BV 号或 AV 号。")
 
-        async with self._create_client(timeout=15.0) as client:
-            resp = await client.get(
-                "https://api.bilibili.com/x/web-interface/view", params=params
-            )
-            resp.raise_for_status()
-            payload = resp.json()
+        client = self._get_client()
+        resp = await client.get(
+            "https://api.bilibili.com/x/web-interface/view",
+            params=params,
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
 
         if payload.get("code") != 0:
             raise RuntimeError(
@@ -336,93 +368,127 @@ class BilibiliClient:
         max_bytes: int = 45 * 1024 * 1024,
     ) -> tuple[bytes, str]:
         """Download the lowest-bitrate DASH audio stream (typically 30216 / 64kbps)."""
-        async with self._create_client(timeout=60.0) as client:
-            img_key, sub_key = await self._get_wbi_keys(client)
-            signed_params = sign_wbi_params(
-                {
-                    "bvid": info.bvid,
-                    "cid": info.cid,
-                    "fnval": 16,
-                    "fnver": 0,
-                    "fourk": 1,
-                },
-                img_key,
-                sub_key,
+        client = self._get_client()
+        img_key, sub_key = await self._get_wbi_keys(client)
+        signed_params = sign_wbi_params(
+            {
+                "bvid": info.bvid,
+                "cid": info.cid,
+                "fnval": 16,
+                "fnver": 0,
+                "fourk": 1,
+            },
+            img_key,
+            sub_key,
+        )
+        resp = await client.get(
+            "https://api.bilibili.com/x/player/wbi/playurl",
+            params=signed_params,
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+
+        if payload.get("code") != 0:
+            raise RuntimeError(
+                f"获取视频音频流失败 (code={payload.get('code')}): {payload.get('message')}"
             )
-            resp = await client.get(
-                "https://api.bilibili.com/x/player/wbi/playurl",
-                params=signed_params,
+
+        dash = payload.get("data", {}).get("dash") or {}
+        audio_streams = dash.get("audio") or []
+        if not audio_streams:
+            raise RuntimeError("该视频未提供 DASH 纯音频流，可能是充电专属/番剧受限视频。")
+
+        # Pick the smallest bandwidth audio stream (e.g., 30216 ~64kbps)
+        audio_streams_sorted = sorted(
+            audio_streams,
+            key=lambda item: (
+                int(item.get("bandwidth") or 10**9),
+                int(item.get("id") or 10**9),
+            ),
+        )
+        chosen = audio_streams_sorted[0]
+        candidate_urls = [chosen.get("baseUrl") or chosen.get("base_url")]
+        backup_urls = chosen.get("backupUrl") or chosen.get("backup_url") or []
+        candidate_urls.extend(backup_urls)
+        candidate_urls = [u for u in candidate_urls if u]
+
+        # Prioritize last known working CDN mirror host, and append domestic
+        # bilivideo mirror hosts as automatic fallbacks for overseas servers.
+        if candidate_urls:
+            parsed_primary = urllib.parse.urlparse(candidate_urls[0])
+            fallback_hosts = (
+                "upos-sz-mirrorcos.bilivideo.com",
+                "upos-sz-mirrorali.bilivideo.com",
+                "upos-sz-mirrorhw.bilivideo.com",
             )
+            existing_hosts = {urllib.parse.urlparse(u).netloc for u in candidate_urls}
+            for host in fallback_hosts:
+                if host not in existing_hosts:
+                    candidate_urls.append(
+                        urllib.parse.urlunparse(parsed_primary._replace(netloc=host))
+                    )
+            if self._preferred_audio_host:
+                preferred_url = urllib.parse.urlunparse(
+                    parsed_primary._replace(netloc=self._preferred_audio_host)
+                )
+                candidate_urls = [
+                    preferred_url,
+                    *[
+                        u
+                        for u in candidate_urls
+                        if urllib.parse.urlparse(u).netloc != self._preferred_audio_host
+                    ],
+                ]
+
+        last_err: Exception | None = None
+        for url in candidate_urls:
+            try:
+                chunks: list[bytes] = []
+                total = 0
+                async with client.stream("GET", url, timeout=60.0) as stream_resp:
+                    stream_resp.raise_for_status()
+                    async for chunk in stream_resp.aiter_bytes(chunk_size=65536):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise ValueError(
+                                f"纯音频体积超过上限 ({max_bytes // (1024 * 1024)}MB)，已中止下载。"
+                            )
+                        chunks.append(chunk)
+                audio_data = b"".join(chunks)
+                if not audio_data:
+                    raise RuntimeError("下载到的音频流为空。")
+                self._preferred_audio_host = urllib.parse.urlparse(url).netloc
+                mime_type = str(chosen.get("mimeType") or chosen.get("mime_type") or "audio/mp4")
+                mime_type = mime_type.split(";")[0].strip() or "audio/mp4"
+                return audio_data, mime_type
+            except ValueError:
+                raise
+            except Exception as exc:
+                last_err = exc
+
+        raise RuntimeError(f"下载 B 站音频流失败：{last_err}")
+
+    async def fetch_cover_data_uri(self, cover_url: str) -> str:
+        """Pre-fetch a compact thumbnail of the video cover as a base64 data URI."""
+        if not cover_url:
+            return ""
+        thumb_url = (
+            f"{cover_url}@480w_300h_1c.jpg"
+            if "@" not in cover_url and "hdslb.com" in cover_url
+            else cover_url
+        )
+        try:
+            client = self._get_client()
+            resp = await client.get(thumb_url, timeout=10.0)
             resp.raise_for_status()
-            payload = resp.json()
-
-            if payload.get("code") != 0:
-                raise RuntimeError(
-                    f"获取视频音频流失败 (code={payload.get('code')}): {payload.get('message')}"
-                )
-
-            dash = payload.get("data", {}).get("dash") or {}
-            audio_streams = dash.get("audio") or []
-            if not audio_streams:
-                raise RuntimeError("该视频未提供 DASH 纯音频流，可能是充电专属/番剧受限视频。")
-
-            # Pick the smallest bandwidth audio stream (e.g., 30216 ~64kbps)
-            audio_streams_sorted = sorted(
-                audio_streams,
-                key=lambda item: (
-                    int(item.get("bandwidth") or 10**9),
-                    int(item.get("id") or 10**9),
-                ),
-            )
-            chosen = audio_streams_sorted[0]
-            candidate_urls = [chosen.get("baseUrl") or chosen.get("base_url")]
-            backup_urls = chosen.get("backupUrl") or chosen.get("backup_url") or []
-            candidate_urls.extend(backup_urls)
-            candidate_urls = [u for u in candidate_urls if u]
-
-            # Overseas servers often get 403/567 from Akamai/mirrorcosov CDNs;
-            # append domestic bilivideo mirror hosts as automatic fallbacks.
-            if candidate_urls:
-                parsed_primary = urllib.parse.urlparse(candidate_urls[0])
-                fallback_hosts = (
-                    "upos-sz-mirrorcos.bilivideo.com",
-                    "upos-sz-mirrorali.bilivideo.com",
-                    "upos-sz-mirrorhw.bilivideo.com",
-                )
-                existing_hosts = {urllib.parse.urlparse(u).netloc for u in candidate_urls}
-                for host in fallback_hosts:
-                    if host not in existing_hosts:
-                        candidate_urls.append(
-                            urllib.parse.urlunparse(parsed_primary._replace(netloc=host))
-                        )
-
-            last_err: Exception | None = None
-            for url in candidate_urls:
-                try:
-                    chunks: list[bytes] = []
-                    total = 0
-                    async with client.stream("GET", url) as stream_resp:
-                        stream_resp.raise_for_status()
-                        async for chunk in stream_resp.aiter_bytes(chunk_size=65536):
-                            total += len(chunk)
-                            if total > max_bytes:
-                                raise ValueError(
-                                    f"纯音频体积超过上限 ({max_bytes // (1024 * 1024)}MB)，已中止下载。"
-                                )
-                            chunks.append(chunk)
-                    audio_data = b"".join(chunks)
-                    if not audio_data:
-                        raise RuntimeError("下载到的音频流为空。")
-                    mime_type = str(chosen.get("mimeType") or chosen.get("mime_type") or "audio/mp4")
-                    # Normalize mime_type (e.g. "audio/mp4" without codecs parameter)
-                    mime_type = mime_type.split(";")[0].strip() or "audio/mp4"
-                    return audio_data, mime_type
-                except ValueError:
-                    raise
-                except Exception as exc:
-                    last_err = exc
-
-            raise RuntimeError(f"下载 B 站音频流失败：{last_err}")
+            if not resp.content:
+                return ""
+            ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+            encoded = base64.b64encode(resp.content).decode("ascii")
+            return f"data:{ctype};base64,{encoded}"
+        except Exception:
+            return ""
 
     async def fetch_sprite_keyframes(
         self,
@@ -433,73 +499,74 @@ class BilibiliClient:
         if keyframe_count <= 0:
             return []
 
-        async with self._create_client(timeout=20.0) as client:
-            resp = await client.get(
-                "https://api.bilibili.com/x/player/videoshot",
-                params={"bvid": info.bvid, "cid": info.cid, "index": 1},
-            )
-            resp.raise_for_status()
-            payload = resp.json()
+        client = self._get_client()
+        resp = await client.get(
+            "https://api.bilibili.com/x/player/videoshot",
+            params={"bvid": info.bvid, "cid": info.cid, "index": 1},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
 
-            if payload.get("code") != 0:
-                return []
+        if payload.get("code") != 0:
+            return []
 
-            data = payload.get("data") or {}
-            images: list[str] = data.get("image") or []
-            if not images:
-                return []
+        data = payload.get("data") or {}
+        images: list[str] = data.get("image") or []
+        if not images:
+            return []
 
-            x_len = int(data.get("img_x_len") or 10)
-            y_len = int(data.get("img_y_len") or 10)
-            x_size = int(data.get("img_x_size") or 160)
-            y_size = int(data.get("img_y_size") or 90)
-            per_sheet = max(1, x_len * y_len)
+        x_len = int(data.get("img_x_len") or 10)
+        y_len = int(data.get("img_y_len") or 10)
+        x_size = int(data.get("img_x_size") or 160)
+        y_size = int(data.get("img_y_size") or 90)
+        per_sheet = max(1, x_len * y_len)
 
-            timestamps: list[int] = data.get("index") or []
-            total_frames = len(timestamps) if timestamps else len(images) * per_sheet
-            if total_frames <= 0:
-                return []
+        timestamps: list[int] = data.get("index") or []
+        total_frames = len(timestamps) if timestamps else len(images) * per_sheet
+        if total_frames <= 0:
+            return []
 
-            sample_indices = select_sample_indices(total_frames, keyframe_count)
-            needed_sheets: dict[int, list[int]] = {}
-            for global_idx in sample_indices:
-                sheet_idx = global_idx // per_sheet
-                if sheet_idx < len(images):
-                    needed_sheets.setdefault(sheet_idx, []).append(global_idx)
+        sample_indices = select_sample_indices(total_frames, keyframe_count)
+        needed_sheets: dict[int, list[int]] = {}
+        for global_idx in sample_indices:
+            sheet_idx = global_idx // per_sheet
+            if sheet_idx < len(images):
+                needed_sheets.setdefault(sheet_idx, []).append(global_idx)
 
-            samples: list[KeyframeSample] = []
-            for sheet_idx, global_indices in sorted(needed_sheets.items()):
-                raw_url = images[sheet_idx]
-                sheet_url = f"https:{raw_url}" if raw_url.startswith("//") else raw_url
-                img_resp = await client.get(sheet_url)
-                img_resp.raise_for_status()
+        samples: list[KeyframeSample] = []
+        for sheet_idx, global_indices in sorted(needed_sheets.items()):
+            raw_url = images[sheet_idx]
+            sheet_url = f"https:{raw_url}" if raw_url.startswith("//") else raw_url
+            img_resp = await client.get(sheet_url, timeout=15.0)
+            img_resp.raise_for_status()
 
-                with Image.open(io.BytesIO(img_resp.content)) as sheet_img:
-                    for global_idx in global_indices:
-                        local_idx = global_idx % per_sheet
-                        try:
-                            jpeg_bytes = crop_sprite_frame(
-                                sheet_img, local_idx, x_len, y_len, x_size, y_size
-                            )
-                        except ValueError:
-                            continue
-
-                        if global_idx < len(timestamps):
-                            ts_sec = int(timestamps[global_idx])
-                        else:
-                            ratio = global_idx / max(1, total_frames - 1)
-                            ts_sec = int(ratio * info.duration_sec)
-
-                        samples.append(
-                            KeyframeSample(
-                                timestamp_sec=ts_sec,
-                                timestamp_str=format_seconds(ts_sec),
-                                jpeg_bytes=jpeg_bytes,
-                            )
+            with Image.open(io.BytesIO(img_resp.content)) as sheet_img:
+                for global_idx in global_indices:
+                    local_idx = global_idx % per_sheet
+                    try:
+                        jpeg_bytes = crop_sprite_frame(
+                            sheet_img, local_idx, x_len, y_len, x_size, y_size
                         )
+                    except ValueError:
+                        continue
 
-            samples.sort(key=lambda s: s.timestamp_sec)
-            return samples
+                    if global_idx < len(timestamps):
+                        ts_sec = int(timestamps[global_idx])
+                    else:
+                        ratio = global_idx / max(1, total_frames - 1)
+                        ts_sec = int(ratio * info.duration_sec)
+
+                    samples.append(
+                        KeyframeSample(
+                            timestamp_sec=ts_sec,
+                            timestamp_str=format_seconds(ts_sec),
+                            jpeg_bytes=jpeg_bytes,
+                        )
+                    )
+
+        samples.sort(key=lambda s: s.timestamp_sec)
+        return samples
 
     async def fetch_media_bundle(
         self,
@@ -507,25 +574,33 @@ class BilibiliClient:
         keyframe_count: int = 12,
         max_audio_bytes: int = 45 * 1024 * 1024,
     ) -> BiliMediaBundle:
-        """Fetch audio and videoshot keyframes concurrently (gracefully degrading keyframes)."""
-        import asyncio
+        """Fetch audio, videoshot keyframes, and cover thumbnail concurrently."""
+        effective_keyframes = compute_dynamic_keyframe_count(
+            info.duration_sec, keyframe_count
+        )
 
         audio_task = asyncio.create_task(
             self.fetch_audio_bytes(info, max_bytes=max_audio_bytes)
         )
         frames_task = asyncio.create_task(
-            self.fetch_sprite_keyframes(info, keyframe_count=keyframe_count)
+            self.fetch_sprite_keyframes(info, keyframe_count=effective_keyframes)
         )
+        cover_task = asyncio.create_task(self.fetch_cover_data_uri(info.cover_url))
 
         audio_bytes, audio_mime = await audio_task
         try:
             keyframes = await frames_task
         except Exception:
             keyframes = []
+        try:
+            cover_data_uri = await cover_task
+        except Exception:
+            cover_data_uri = ""
 
         return BiliMediaBundle(
             info=info,
             audio_bytes=audio_bytes,
             audio_mime_type=audio_mime,
             keyframes=keyframes,
+            cover_data_uri=cover_data_uri,
         )

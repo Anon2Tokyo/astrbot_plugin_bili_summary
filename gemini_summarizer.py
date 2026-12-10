@@ -18,42 +18,42 @@ from bilibili_client import BiliMediaBundle
 class TimelineItem(BaseModel):
     """A single section entry in the video timeline summary."""
 
-    timestamp: str = Field(description="该段落起始时间，格式如 00:45 或 04:12")
-    title: str = Field(description="该段落的精炼小标题，4~12 个汉字")
-    detail: str = Field(description="该段落核心内容的简明概括，20~60 字")
+    timestamp: str = Field(description="起始时间，如 00:45")
+    title: str = Field(description="精炼小标题，4~10字")
+    detail: str = Field(description="核心内容概括，15~35字")
 
 
 class VideoSummary(BaseModel):
     """Structured JSON output schema returned by Gemini."""
 
     one_sentence_summary: str = Field(
-        description="一句话省流总结，直击视频核心结论或最大看点，30~70 字"
+        description="一句话省流总结，直击核心结论或最大看点，25~55字"
     )
     category: str = Field(
-        description="视频内容类型标签，例如：硬核科普、数码评测、实战教程、资讯解读、生活杂谈、整活娱乐"
+        description="内容类型标签，如：硬核科普、数码评测、实战教程、资讯解读、生活杂谈、整活娱乐"
     )
     highlights: list[str] = Field(
-        description="3~5 条最值得关注的干货要点、核心观点或结论，每条 15~45 字"
+        description="2~4 条核心干货或看点，每条 12~35字"
     )
     timeline: list[TimelineItem] = Field(
-        description="按时间顺序排列的 3~6 个核心分段时间轴"
+        description="按时间顺序排列的 2~5 个核心分段时间轴"
     )
     has_sponsor: bool = Field(
-        description="视频中是否包含明显的恰饭、软广、硬广或带货推广段落"
+        description="是否包含明显恰饭、软广、硬广或带货推广"
     )
     sponsor_note: str = Field(
-        description="若存在推广/恰饭，指出出现时间段及推广产品；若无明显推广，则写“未发现明显推广/恰饭内容，可安心观看。”"
+        description="若有推广则简述时间段与产品；若无则写“未发现明显推广/恰饭内容，可安心观看。”"
     )
     worth_watching_score: int = Field(
         ge=1,
         le=10,
-        description="1~10 分的综合推荐观看指数（信息密度、实用性或娱乐性）",
+        description="1~10 分推荐观看指数",
     )
     worth_watching_reason: str = Field(
-        description="一句话说明推荐观看或可跳过/省流的理由，15~40 字"
+        description="一句话推荐或省流理由，12~30字"
     )
     tags: list[str] = Field(
-        description="3~5 个简洁的内容关键词标签（不带 # 号）"
+        description="3~4 个简洁关键词标签（不带 # 号）"
     )
 
 
@@ -105,8 +105,12 @@ class GeminiSummarizer:
         self.vertex_project = vertex_project.strip()
         self.vertex_location = vertex_location.strip() or "global"
         self.timeout = timeout
+        self._client: genai.Client | None = None
 
     def _build_client(self) -> genai.Client:
+        if self._client is not None:
+            return self._client
+
         http_options_kwargs: dict[str, Any] = {
             "timeout": int(self.timeout * 1000),
         }
@@ -120,18 +124,20 @@ class GeminiSummarizer:
 
         if self.use_vertexai:
             if self.vertex_project:
-                return genai.Client(
+                self._client = genai.Client(
                     vertexai=True,
                     project=self.vertex_project,
                     location=self.vertex_location,
                     http_options=http_options,
                 )
+                return self._client
             if self.api_key:
-                return genai.Client(
+                self._client = genai.Client(
                     vertexai=True,
                     api_key=self.api_key,
                     http_options=http_options,
                 )
+                return self._client
             raise ValueError(
                 "已开启 Vertex AI 模式，请填写 vertex_project（使用本地 ADC 凭据）或 gemini_api_key。"
             )
@@ -139,10 +145,11 @@ class GeminiSummarizer:
         if not self.api_key:
             raise ValueError("尚未配置 Gemini API Key (gemini_api_key)。")
 
-        return genai.Client(
+        self._client = genai.Client(
             api_key=self.api_key,
             http_options=http_options,
         )
+        return self._client
 
     def _build_metadata_prompt(self, bundle: BiliMediaBundle) -> str:
         info = bundle.info

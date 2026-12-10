@@ -67,23 +67,46 @@ class BiliSummaryPlugin(Star):
         self.config: dict[str, Any] = config or {}
         cache_path = Path(_PLUGIN_DIR) / "data" / "summary_cache.db"
         self.cache = SummaryCacheStore(cache_path)
+        self._bili_client: BilibiliClient | None = None
+        self._bili_cfg_sig: tuple[str, str] | None = None
+        self._summarizer: GeminiSummarizer | None = None
+        self._summarizer_cfg_sig: tuple[Any, ...] | None = None
 
     def _get_bili_client(self) -> BilibiliClient:
-        return BilibiliClient(
-            sessdata=str(self.config.get("sessdata", "")),
-            proxy=str(self.config.get("bili_proxy", "")),
-        )
+        sessdata = str(self.config.get("sessdata", ""))
+        bili_proxy = str(self.config.get("bili_proxy", ""))
+        sig = (sessdata, bili_proxy)
+        if self._bili_client is None or self._bili_cfg_sig != sig:
+            self._bili_client = BilibiliClient(sessdata=sessdata, proxy=bili_proxy)
+            self._bili_cfg_sig = sig
+        return self._bili_client
 
     def _get_summarizer(self) -> GeminiSummarizer:
-        return GeminiSummarizer(
-            api_key=str(self.config.get("gemini_api_key", "")),
-            model=str(self.config.get("gemini_model", "gemini-3.8-flash")),
-            base_url=str(self.config.get("gemini_base_url", "")),
-            proxy=str(self.config.get("gemini_proxy", "")),
-            use_vertexai=bool(self.config.get("use_vertexai", False)),
-            vertex_project=str(self.config.get("vertex_project", "")),
-            vertex_location=str(self.config.get("vertex_location", "global")),
-        )
+        api_key = str(self.config.get("gemini_api_key", ""))
+        model = str(self.config.get("gemini_model", "gemini-3.8-flash"))
+        base_url = str(self.config.get("gemini_base_url", ""))
+        proxy = str(self.config.get("gemini_proxy", ""))
+        use_vertexai = bool(self.config.get("use_vertexai", False))
+        vertex_project = str(self.config.get("vertex_project", ""))
+        vertex_location = str(self.config.get("vertex_location", "global"))
+        sig = (api_key, model, base_url, proxy, use_vertexai, vertex_project, vertex_location)
+        if self._summarizer is None or self._summarizer_cfg_sig != sig:
+            self._summarizer = GeminiSummarizer(
+                api_key=api_key,
+                model=model,
+                base_url=base_url,
+                proxy=proxy,
+                use_vertexai=use_vertexai,
+                vertex_project=vertex_project,
+                vertex_location=vertex_location,
+            )
+            self._summarizer_cfg_sig = sig
+        return self._summarizer
+
+    async def terminate(self) -> None:
+        """Close persistent HTTP client pools on plugin unload."""
+        if self._bili_client is not None:
+            await self._bili_client.aclose()
 
     def _collect_candidate_text(self, event: AstrMessageEvent, raw_args: str) -> str:
         """Combine command arguments and replied message content to locate a Bilibili link."""
@@ -194,6 +217,8 @@ class BiliSummaryPlugin(Star):
 
         video_info_dict = asdict(info)
         video_info_dict["duration_str"] = info.duration_str
+        if bundle.cover_data_uri:
+            video_info_dict["cover_url"] = bundle.cover_data_uri
         summary_dict = summary_output.summary.model_dump()
 
         if ttl_hours > 0:
