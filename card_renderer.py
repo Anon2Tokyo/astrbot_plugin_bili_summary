@@ -413,7 +413,7 @@ SUMMARY_CARD_TEMPLATE = """<!DOCTYPE html>
         {% endfor %}
       </div>
       <div class="footnote">
-        {{ mode_note }} · {{ model_name }} · {{ elapsed_str }}{% if from_cache %} (缓存命中){% endif %}
+        {{ footnote_text }}
       </div>
     </div>
   </div>
@@ -435,9 +435,8 @@ def build_card_data(
     video_info: dict[str, Any],
     summary: dict[str, Any],
     *,
-    model_name: str,
-    keyframe_count: int,
     elapsed_sec: float,
+    total_tokens: int = 0,
     from_cache: bool = False,
 ) -> dict[str, Any]:
     """Build template context dictionary for SUMMARY_CARD_TEMPLATE."""
@@ -449,11 +448,13 @@ def build_card_data(
     if like_count > 0:
         stats_parts.append(f"点赞 {format_count(like_count)}")
 
-    mode_note = (
-        f"纯音频 + {keyframe_count} 帧雪碧图"
-        if keyframe_count > 0
-        else "纯音频 + 元数据"
-    )
+    elapsed_str = f"{elapsed_sec:.1f}s"
+    if from_cache:
+        footnote_text = f"解析耗时 {elapsed_str} · Token 消耗 0（缓存命中）"
+    elif total_tokens > 0:
+        footnote_text = f"解析耗时 {elapsed_str} · Token 消耗 {total_tokens:,}"
+    else:
+        footnote_text = f"解析耗时 {elapsed_str}"
 
     return {
         "bvid": video_info.get("bvid", ""),
@@ -476,9 +477,9 @@ def build_card_data(
         "worth_watching_score": int(summary.get("worth_watching_score") or 7),
         "worth_watching_reason": summary.get("worth_watching_reason", ""),
         "tags": summary.get("tags") or [],
-        "mode_note": mode_note,
-        "model_name": model_name,
-        "elapsed_str": f"{elapsed_sec:.1f}s",
+        "elapsed_str": elapsed_str,
+        "total_tokens": total_tokens,
+        "footnote_text": footnote_text,
         "from_cache": from_cache,
     }
 
@@ -513,8 +514,5 @@ def format_plain_text_summary(card_data: dict[str, Any]) -> str:
     if tags:
         lines.append("\n标签：" + " ".join(f"#{t}" for t in tags))
 
-    cache_hint = "（缓存命中）" if card_data.get("from_cache") else ""
-    lines.append(
-        f"\n—— {card_data['mode_note']} | {card_data['model_name']} | {card_data['elapsed_str']}{cache_hint}"
-    )
+    lines.append(f"\n—— {card_data['footnote_text']}")
     return "\n".join(lines)

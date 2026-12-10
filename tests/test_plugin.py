@@ -129,17 +129,20 @@ class TestCacheAndCardRenderer(unittest.TestCase):
         card_data = build_card_data(
             video_info,
             summary,
-            model_name="gemini-2.5-flash",
-            keyframe_count=12,
             elapsed_sec=4.2,
+            total_tokens=3334,
             from_cache=False,
         )
         self.assertIn("12.8万", card_data["stats_text"])
-        self.assertIn("SUMMARY_CARD_TEMPLATE"[:0], SUMMARY_CARD_TEMPLATE)
+        self.assertEqual(card_data["footnote_text"], "解析耗时 4.2s · Token 消耗 3,334")
+        self.assertIn("{{ footnote_text }}", SUMMARY_CARD_TEMPLATE)
         plain = format_plain_text_summary(card_data)
         self.assertIn("十分钟搞懂多模态视频总结", plain)
         self.assertIn("⚠️ 恰饭提醒", plain)
         self.assertIn("[04:30] 核心方案", plain)
+        self.assertIn("解析耗时 4.2s · Token 消耗 3,334", plain)
+        self.assertNotIn("雪碧图", plain.splitlines()[-1])
+        self.assertNotIn("纯音频", plain.splitlines()[-1])
 
     def test_conf_schema_valid_json(self) -> None:
         schema_path = PLUGIN_DIR / "_conf_schema.json"

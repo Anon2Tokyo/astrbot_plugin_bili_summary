@@ -162,9 +162,8 @@ class BiliSummaryPlugin(Star):
             card_data = build_card_data(
                 cached["video_info"],
                 cached["summary"],
-                model_name=cached.get("model_name", summarizer.model),
-                keyframe_count=int(cached.get("keyframe_count", 0)),
                 elapsed_sec=elapsed,
+                total_tokens=0,
                 from_cache=True,
             )
             async for res in self._send_summary_result(event, card_data, render_card):
@@ -179,7 +178,7 @@ class BiliSummaryPlugin(Star):
             return
 
         yield event.plain_result(
-            f"🔍 正在解析《{info.title}》({info.duration_str}) 的音频与雪碧图关键帧，请稍候..."
+            f"🔍 正在解析《{info.title}》({info.duration_str})，请稍候..."
         )
 
         try:
@@ -187,16 +186,15 @@ class BiliSummaryPlugin(Star):
                 info,
                 keyframe_count=keyframe_count,
             )
-            summary = await summarizer.summarize(bundle)
+            summary_output = await summarizer.summarize_with_usage(bundle)
         except Exception as exc:
-            logger.error(f"[BiliSummary] 多模态总结失败 ({info.bvid}): {exc}")
+            logger.error(f"[BiliSummary] 视频总结失败 ({info.bvid}): {exc}")
             yield event.plain_result(f"视频总结失败：{exc}")
             return
 
         video_info_dict = asdict(info)
         video_info_dict["duration_str"] = info.duration_str
-        summary_dict = summary.model_dump()
-        actual_frames = len(bundle.keyframes)
+        summary_dict = summary_output.summary.model_dump()
 
         if ttl_hours > 0:
             self.cache.set(
@@ -205,8 +203,7 @@ class BiliSummaryPlugin(Star):
                 {
                     "video_info": video_info_dict,
                     "summary": summary_dict,
-                    "model_name": summarizer.model,
-                    "keyframe_count": actual_frames,
+                    "total_tokens": summary_output.total_tokens,
                 },
             )
 
@@ -214,9 +211,8 @@ class BiliSummaryPlugin(Star):
         card_data = build_card_data(
             video_info_dict,
             summary_dict,
-            model_name=summarizer.model,
-            keyframe_count=actual_frames,
             elapsed_sec=elapsed,
+            total_tokens=summary_output.total_tokens,
             from_cache=False,
         )
 

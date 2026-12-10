@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import asyncio
 import os
 import tempfile
@@ -54,6 +55,16 @@ class VideoSummary(BaseModel):
     tags: list[str] = Field(
         description="3~5 个简洁的内容关键词标签（不带 # 号）"
     )
+
+
+@dataclass
+class SummaryOutput:
+    """Summary payload paired with token usage metrics."""
+
+    summary: VideoSummary
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
 
 
 SYSTEM_PROMPT = """你是一名专业、客观、毒舌但不失温度的 B 站视频内容总结助手。
@@ -226,15 +237,29 @@ class GeminiSummarizer:
                 else:
                     raise
 
+            usage = getattr(response, "usage_metadata", None)
+            prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
+            output_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
+            total_tokens = int(
+                getattr(usage, "total_token_count", 0) or (prompt_tokens + output_tokens)
+            )
+
             if getattr(response, "parsed", None) is not None and isinstance(
                 response.parsed, VideoSummary
             ):
-                return response.parsed
+                parsed_summary = response.parsed
+            else:
+                raw_text = (response.text or "").strip()
+                if not raw_text:
+                    raise RuntimeError("Gemini 返回了空响应，未能生成视频总结。")
+                parsed_summary = VideoSummary.model_validate_json(raw_text)
 
-            raw_text = (response.text or "").strip()
-            if not raw_text:
-                raise RuntimeError("Gemini 返回了空响应，未能生成视频总结。")
-            return VideoSummary.model_validate_json(raw_text)
+            return SummaryOutput(
+                summary=parsed_summary,
+                prompt_tokens=prompt_tokens,
+                output_tokens=output_tokens,
+                total_tokens=total_tokens,
+            )
         finally:
             if uploaded_file is not None:
                 try:
@@ -247,6 +272,11 @@ class GeminiSummarizer:
                 except OSError:
                     pass
 
+    async def summarize_with_usage(self, bundle: BiliMediaBundle) -> SummaryOutput:
+        """Run multimodal summarization and return both summary and token usage."""
+        return await asyncio.to_thread(self._summarize_sync, bundle)
+
     async def summarize(self, bundle: BiliMediaBundle) -> VideoSummary:
         """Run multimodal summarization without blocking the asyncio event loop."""
-        return await asyncio.to_thread(self._summarize_sync, bundle)
+        result = await self.summarize_with_usage(bundle)
+        return result.summary
